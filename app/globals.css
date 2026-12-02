@@ -14,20 +14,13 @@
   /* Card itself */
   --card-main-bg: 222.2 50% 10%;
 
-  /* Skills card */
-  --skills-card-bg: #0C1426;
-
+  /* Cursor for `.custom-cursor` (e.g. url("/cursorImg/Pumpkin.ico"), auto) */
   --custom-cursor: auto;
 }
 
 .custom-cursor {
   cursor: var(--custom-cursor);
 }
-
-.three-background {
-  display: block;
-}
-
 
 @layer base {
   .dark {
@@ -72,6 +65,10 @@
   }
 }
 
+/* ---------------------------------------------------------------------------
+   Side navigation
+   ------------------------------------------------------------------------- */
+
 .nav-indicator {
   display: inline-block;
   vertical-align: middle;
@@ -79,32 +76,23 @@
   height: 1px;
   width: 2rem;
   background-color: #64748b;
-  transition: all 0.15s ease-in-out;
+  transition:
+    width 0.15s ease-in-out,
+    height 0.15s ease-in-out,
+    background-color 0.15s ease-in-out;
 }
 
 .group:hover .nav-indicator,
-.group:focus-within .nav-indicator {
+.group:focus-within .nav-indicator,
+.nav-indicator.active {
   width: 4rem;
   height: 2px;
-  background-color: #0d1426;
-}
-
-.nav-indicator.active,
-.group .nav-indicator.active {
-  width: 4rem;
-  height: 2px;
-  background-color: #0d1426;
-}
-
-.dark .group:hover .nav-indicator,
-.dark .group:focus-within .nav-indicator {
   background-color: #e2e8f0;
 }
 
-.dark .nav-indicator.active,
-.dark .group .nav-indicator.active {
-  background-color: #e2e8f0;
-}
+/* ---------------------------------------------------------------------------
+   Shared accents
+   ------------------------------------------------------------------------- */
 
 .shiny {
   font-weight: bold;
@@ -186,33 +174,10 @@
     background-position: -200% center;
   }
 }
-.blog-card-3d-wrapper {
-  perspective: 2200px;
-}
 
-.blog-card-3d {
-  transform-style: preserve-3d;
-  transform-origin: center center;
-  will-change: transform;
-  transition: transform 0.28s ease, box-shadow 0.28s ease, border-color 0.28s ease;
-}
-
-.blog-card-3d-wrapper:hover .blog-card-3d,
-.blog-card-3d:hover {
-  transform: translateZ(0) rotateX(8deg) rotateY(-8deg);
-}
-
-@property --profile-border-progress {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@property --pokemon-name-progress {
-  syntax: "<percentage>";
-  initial-value: 0%;
-  inherits: false;
-}
+/* ---------------------------------------------------------------------------
+   Name "charge" interaction (Nav)
+   ------------------------------------------------------------------------- */
 
 @property --pokemon-letter-outline {
   syntax: "<length>";
@@ -221,20 +186,12 @@
 }
 
 .pokemon-name-target {
-  --pokemon-name-progress: 0%;
   position: relative;
   z-index: 1;
   color: white;
-  transition: --pokemon-name-progress 1200ms ease;
-}
-
-.pokemon-name-target > span {
-  position: relative;
-  color: inherit;
 }
 
 .pokemon-name-target.profile-name-evolved {
-  --pokemon-name-progress: 100%;
   color: var(--shiny-color);
 }
 
@@ -242,13 +199,71 @@
   -webkit-text-stroke: 1px white;
 }
 
-.profile-catch-wrapper {
+.pokemon-name-letter {
   position: relative;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.35rem;
+  display: inline-block;
 }
+
+.pokemon-name-charging .pokemon-name-letter {
+  -webkit-text-stroke: var(--pokemon-letter-outline) white;
+  animation-name: pokemon-name-shake, pokemon-letter-reveal, pokemon-letter-outline;
+  animation-duration: 0.6s, 0.45s, 0.45s;
+  animation-timing-function: ease-in-out, ease-out;
+  animation-iteration-count: infinite, 1, 1;
+  animation-fill-mode: both;
+  animation-delay:
+    calc(var(--letter-index) * 70ms),
+    calc(var(--letter-index) * 70ms),
+    calc(var(--letter-index) * 70ms);
+}
+
+.profile-catch-error {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 12rem;
+  pointer-events: none;
+
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #fca5a5;
+  text-shadow: 0 0 8px rgba(248, 113, 113, 0.35);
+}
+
+@keyframes pokemon-name-shake {
+  0%   { transform: rotate(0deg) translateX(0); }
+  20%  { transform: rotate(-5deg) translateX(-1px); }
+  40%  { transform: rotate(5deg) translateX(1px); }
+  60%  { transform: rotate(-4deg) translateX(-1px); }
+  80%  { transform: rotate(3deg) translateX(1px); }
+  100% { transform: rotate(0deg) translateX(0); }
+}
+
+@keyframes pokemon-letter-reveal {
+  from {
+    color: white;
+  }
+
+  to {
+    color: var(--shiny-color);
+  }
+}
+
+@keyframes pokemon-letter-outline {
+  from {
+    --pokemon-letter-outline: 0px;
+  }
+
+  to {
+    --pokemon-letter-outline: 1px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Skill tiles and the Pokémon reveal (Skills)
+   ------------------------------------------------------------------------- */
 
 .skills-pokemon-stage {
   position: relative;
@@ -407,108 +422,6 @@
   filter: brightness(0) blur(7px);
 }
 
-.profile-image {
-  width: 100%;
-  height: 100%;
-  display: block;
-  border-radius: inherit;
-  object-fit: contain;
-  background-color: #090a0f;
-  border: 2px solid rgba(9, 10, 15, 0.95);
-  user-select: none;
-
-  transition:
-    opacity 300ms ease,
-    transform 500ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    filter 500ms ease;
-}
-
-.profile-image-pokemon {
-  padding: 3px;
-  animation: pokemon-reveal 550ms ease both;
-  filter:
-    drop-shadow(0 0 8px var(--shiny-color))
-    drop-shadow(0 0 18px var(--shiny-color-light));
-}
-
-.profile-pokemon-popout {
-  width: 5.25rem;
-  height: 5.25rem;
-  overflow: hidden;
-}
-
-.profile-loading-dot {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 0.65rem;
-  height: 0.65rem;
-  border-radius: 999px;
-  background: var(--shiny-color-light);
-  box-shadow:
-    0 0 8px var(--shiny-color-light),
-    0 0 16px var(--shiny-color);
-  animation: profile-loading-pulse 800ms ease-in-out infinite;
-  z-index: -1;
-}
-
-.profile-catch-label {
-  position: absolute;
-  top: calc(100% + 0.35rem);
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  pointer-events: none;
-
-  font-size: 0.65rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--shiny-color-light);
-  text-shadow:
-    0 0 8px var(--shiny-color),
-    0 0 16px var(--shiny-color-light);
-
-  animation: catch-label-in 350ms ease both;
-}
-
-.profile-catch-error {
-  position: absolute;
-  top: calc(100% + 0.35rem);
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 12rem;
-  pointer-events: none;
-
-  font-size: 0.65rem;
-  font-weight: 700;
-  color: #fca5a5;
-  text-shadow: 0 0 8px rgba(248, 113, 113, 0.35);
-}
-
-@keyframes pokemon-reveal {
-  0% {
-    opacity: 0;
-    transform: translateY(100%) scale(0.7);
-    filter: brightness(2) blur(5px);
-  }
-
-  60% {
-    opacity: 1;
-    transform: translateY(-5%) scale(1.04);
-    filter: brightness(1.25) blur(0);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter:
-      drop-shadow(0 0 8px var(--shiny-color))
-      drop-shadow(0 0 18px var(--shiny-color-light));
-  }
-}
-
 @keyframes skills-pokemon-popout {
   0% {
     opacity: 0;
@@ -620,78 +533,14 @@
   }
 }
 
-@keyframes profile-loading-pulse {
-  0%,
-  100% {
-    transform: scale(0.8);
-    opacity: 0.55;
+/* ---------------------------------------------------------------------------
+   Reduced motion: stop the decorative loops (user-triggered effects stay).
+   ------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .shiny,
+  .pinned-border-animation::before,
+  .pinned-badge-border-animation::before {
+    animation: none;
   }
-
-  50% {
-    transform: scale(1.15);
-    opacity: 1;
-  }
-}
-
-@keyframes catch-label-in {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-4px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-}
-
-
-@keyframes pokemon-name-shake {
-  0%   { transform: rotate(0deg) translateX(0); }
-  20%  { transform: rotate(-5deg) translateX(-1px); }
-  40%  { transform: rotate(5deg) translateX(1px); }
-  60%  { transform: rotate(-4deg) translateX(-1px); }
-  80%  { transform: rotate(3deg) translateX(1px); }
-  100% { transform: rotate(0deg) translateX(0); }
-}
-
-@keyframes pokemon-letter-reveal {
-  from {
-    color: white;
-  }
-
-  to {
-    color: var(--shiny-color);
-  }
-}
-
-.pokemon-name-letter {
-  display: inline-block;
-}
-
-.pokemon-name-charging .pokemon-name-letter {
-  -webkit-text-stroke: var(--pokemon-letter-outline) white;
-  animation-name: pokemon-name-shake, pokemon-letter-reveal, pokemon-letter-outline;
-  animation-duration: 0.6s, 0.45s, 0.45s;
-  animation-timing-function: ease-in-out, ease-out;
-  animation-iteration-count: infinite, 1, 1;
-  animation-fill-mode: both;
-  animation-delay:
-    calc(var(--letter-index) * 70ms),
-    calc(var(--letter-index) * 70ms),
-    calc(var(--letter-index) * 70ms);
-}
-
-@keyframes pokemon-letter-outline {
-  from {
-    --pokemon-letter-outline: 0px;
-  }
-
-  to {
-    --pokemon-letter-outline: 1px;
-  }
-}
-
-.pokemon-name-space {
-  display: inline-block;
 }

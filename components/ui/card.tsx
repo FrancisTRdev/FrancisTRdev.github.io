@@ -9,7 +9,9 @@ const Card = React.forwardRef<
   <div
     ref={ref}
     className={cn(
-      "rounded-sm border bg-card/60 backdrop-blur-md text-card-foreground shadow-sm border-white/10 transition-all duration-300",
+      // No backdrop-filter: blurring the animated WebGL background behind every
+      // card forced the GPU to re-blur each card on every frame.
+      "rounded-lg border border-white/10 bg-card/90 text-card-foreground shadow-sm",
       className
     )}
     {...props}

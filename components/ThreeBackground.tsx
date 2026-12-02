@@ -5,6 +5,8 @@ import * as THREE from "three";
 
 const TAU = Math.PI * 2;
 const STAR_COUNT = 1400;
+const NEBULA_BASE_X = [-7, 7, -4];
+const NEBULA_BASE_Y = [5, -1, -7];
 
 type StarLayer = {
   points: THREE.Points;
@@ -172,7 +174,9 @@ export default function ThreeBackground() {
       canvas,
       antialias: false,
       alpha: false,
-      powerPreference: "high-performance",
+      // A decorative starfield doesn't need the discrete GPU; waking it costs
+      // power and can cause a hitch on dual-GPU laptops.
+      powerPreference: "low-power",
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     renderer.setClearColor(0x02040f, 1);
@@ -188,9 +192,9 @@ export default function ThreeBackground() {
     const nebulae: THREE.Sprite[] = [];
     if (glowTexture) {
       nebulae.push(
-        createNebula(glowTexture, 0x183caa, 12, -7, 5),
-        createNebula(glowTexture, 0x541b9e, 10, 7, -1),
-        createNebula(glowTexture, 0x0a6b9e, 8, -4, -7),
+        createNebula(glowTexture, 0x183caa, 12, NEBULA_BASE_X[0], NEBULA_BASE_Y[0]),
+        createNebula(glowTexture, 0x541b9e, 10, NEBULA_BASE_X[1], NEBULA_BASE_Y[1]),
+        createNebula(glowTexture, 0x0a6b9e, 8, NEBULA_BASE_X[2], NEBULA_BASE_Y[2]),
       );
       nebulae.forEach((nebula) => scene.add(nebula));
     }
@@ -256,9 +260,8 @@ export default function ThreeBackground() {
       });
 
       if (!isScrolling || frameCounter % 3 === 0) nebulae.forEach((nebula, index) => {
-        nebula.position.y += Math.sin(time * 0.08 + index) * 0.0005;
-        nebula.position.x = [-7, 7, -4][index] + target.x * (0.8 + index * 0.25);
-        nebula.position.y = [5, -1, -7][index] + target.y * (0.5 + index * 0.2) - scrollPosition * (0.0003 + index * 0.0002);
+        nebula.position.x = NEBULA_BASE_X[index] + target.x * (0.8 + index * 0.25);
+        nebula.position.y = NEBULA_BASE_Y[index] + target.y * (0.5 + index * 0.2) - scrollPosition * (0.0003 + index * 0.0002);
         nebula.material.rotation = Math.sin(time * 0.04 + index) * 0.12;
       });
 
@@ -290,6 +293,7 @@ export default function ThreeBackground() {
       isPageVisible = document.visibilityState === "visible";
       if (isPageVisible) {
         previousTime = performance.now();
+        cancelAnimationFrame(frameId); // never run two loops
         frameId = requestAnimationFrame(animate);
       } else {
         cancelAnimationFrame(frameId);
@@ -322,5 +326,5 @@ export default function ThreeBackground() {
     };
   }, []);
 
-  return <canvas ref={canvasRef} aria-hidden="true" className="three-background pointer-events-none fixed inset-0 z-0 h-full w-full" />;
+  return <canvas ref={canvasRef} aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 block h-full w-full" />;
 }

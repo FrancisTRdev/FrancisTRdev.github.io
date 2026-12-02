@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Mail, MailOpen, Github, Linkedin } from "lucide-react";
 import { FaDev } from "react-icons/fa";
 import { SiLeetcode } from "react-icons/si";
+import { cn } from "@/lib/utils";
 import PokemonProfile from "./PokemonProfile";
 
 // ---------------------------------------------------------------------------
@@ -200,9 +201,8 @@ function usePokemonCatch() {
         pokemonRef.current = result;
         hasRequestedRef.current = false;
 
-        // If the progress ring already finished charging, reveal as soon
-        // as the data arrives. Otherwise `reveal` runs from
-        // `onTransitionEnd` once the ring completes.
+        // If charging already finished, reveal as soon as the data arrives.
+        // Otherwise the charge timer in `onMouseEnter` reveals it.
         if (hasCompletedProgressRef.current && !hasEvolvedRef.current) {
           reveal(result);
         }
@@ -211,39 +211,12 @@ function usePokemonCatch() {
     [reveal]
   );
 
-  const onTransitionEnd = useCallback(
-    (event: React.TransitionEvent<HTMLElement>) => {
-      if (event.currentTarget !== event.target) return;
-      if (
-        event.propertyName !== "--pokemon-name-progress" ||
-        hasEvolvedRef.current ||
-        !isCharging
-      ) {
-        return;
-      }
-
-      setHasCompletedProgress(true);
-      hasCompletedProgressRef.current = true;
-      if (progressTimerRef.current) {
-        clearTimeout(progressTimerRef.current);
-        progressTimerRef.current = null;
-      }
-
-      if (pokemonRef.current) {
-        reveal(pokemonRef.current);
-      } else {
-        requestFetch();
-      }
-    },
-    [isCharging, requestFetch, reveal]
-  );
-
   return {
     isCharging,
     hasEvolved,
     pokemon,
     error,
-    handlers: { onMouseEnter, onMouseLeave, onTransitionEnd, onFetchResult },
+    handlers: { onMouseEnter, onMouseLeave, onFetchResult },
   };
 }
 
@@ -274,67 +247,62 @@ const SOCIAL_LINKS: SocialLink[] = [
 
 const EMAIL_HREF = "mailto:fatran@stthomas.edu";
 
+const NAME = "Francis Tran";
+
+// Letters are split per word so the name can only wrap between words, and
+// each letter keeps its index in the full name for the staggered animation.
+const NAME_WORDS = NAME.split(" ").map((word, wordIndex, words) => {
+  const offset = words.slice(0, wordIndex).join(" ").length + (wordIndex > 0 ? 1 : 0);
+  return word.split("").map((letter, letterIndex) => ({
+    letter,
+    index: offset + letterIndex,
+  }));
+});
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
 export default function Nav() {
   const activeSection = useActiveSection();
-  const {
-    isCharging,
-    hasEvolved,
-    pokemon,
-    error,
-    handlers,
-  } = usePokemonCatch();
+  const { isCharging, hasEvolved, error, handlers } = usePokemonCatch();
 
-  const underlineOnRevealClass = hasEvolved
-    ? "bg-[linear-gradient(to_right,var(--shiny-color),var(--shiny-color))] bg-left-bottom bg-no-repeat bg-[length:100%_2px] drop-shadow-[0_0_6px_var(--shiny-color)] transition-[background-size,filter] duration-700 ease-out"
-    : "bg-[linear-gradient(to_right,var(--shiny-color),var(--shiny-color))] bg-left-bottom bg-no-repeat bg-[length:0%_2px] transition-[background-size,filter] duration-700 ease-out";
-
-  const profileImageAlt =
-    hasEvolved && pokemon
-      ? `Random Pokémon revealed: ${pokemon.map(({ name }) => name).join(", ")}`
-      : "Hover the name until the progress bar fills to reveal a random Pokémon.";
-
-  const getNavItemClasses = (href: string) => {
-    const isActive = activeSection === href.substring(1);
-
-    return {
-      linkClass: isActive ? "active" : "",
-      indicatorClass: `nav-indicator mr-4 h-px w-8 bg-slate-600 transition-all ${isActive
-          ? "active w-16 bg-foreground h-2"
-          : "group-hover:w-16 group-hover:bg-foreground group-hover:h-px"
-        }`,
-      textClass: `nav-text text-xs font-bold uppercase tracking-widest ${isActive
-          ? "text-foreground"
-          : "text-slate-500 group-hover:text-foreground"
-        }`,
-    };
-  };
+  // Underlines the highlighted phrases once a Pokémon has been revealed.
+  const highlightClass = cn(
+    "bg-[linear-gradient(to_right,var(--shiny-color),var(--shiny-color))] bg-left-bottom bg-no-repeat transition-[background-size,filter] duration-700 ease-out",
+    hasEvolved
+      ? "bg-[length:100%_2px] drop-shadow-[0_0_6px_var(--shiny-color)]"
+      : "bg-[length:0%_2px]",
+  );
 
   return (
-    <header className="lg:sticky lg:top-0 lg:flex lg:max-h-screen lg:w-1/2 lg:flex-col lg:justify-between lg:py-20 flex flex-col lg:gap-4">
-      <div className="flex flex-col gap-4 lg:pr-20 mt-2 px-6 lg:px-0 items-center lg:items-start text-center lg:text-start">
-        <div className="relative flex w-full flex-col-reverse items-center justify-center gap-4 sm:w-auto lg:flex-row sm:gap-5 lg:justify-start">
+    <header className="flex flex-col lg:sticky lg:top-0 lg:max-h-screen lg:w-1/2 lg:justify-between lg:gap-4 lg:py-24">
+      <div className="flex flex-col items-center gap-4 px-6 text-center lg:items-start lg:px-0 lg:pr-20 lg:text-start">
+        <div className="relative flex w-full flex-col-reverse items-center justify-center gap-4 sm:w-auto sm:gap-5 lg:flex-row lg:justify-start">
           <h1
-            className={`pokemon-name-target cursor-default text-center text-5xl font-bold leading-tight sm:text-4xl lg:text-start ${
-              isCharging ? "pokemon-name-charging" : ""
-            } ${hasEvolved ? "profile-name-evolved" : ""
-            }`}
-            aria-label="Francis Tran"
+            className={cn(
+              "pokemon-name-target cursor-default text-center text-[length:clamp(2.25rem,11vw,3rem)] font-bold leading-tight sm:text-4xl lg:text-start",
+              isCharging && "pokemon-name-charging",
+              hasEvolved && "profile-name-evolved",
+            )}
+            aria-label={NAME}
             onMouseEnter={handlers.onMouseEnter}
             onMouseLeave={handlers.onMouseLeave}
-            onTransitionEnd={handlers.onTransitionEnd}
           >
-            {"Francis Tran".split("").map((letter, index) => (
-              <span
-                key={`${letter}-${index}`}
-                className={letter === " " ? "pokemon-name-space" : "pokemon-name-letter"}
-                aria-hidden="true"
-                style={{ "--letter-index": index } as React.CSSProperties}
-              >
-                {letter === " " ? "\u00a0" : letter}
+            {NAME_WORDS.map((letters, wordIndex) => (
+              <span key={wordIndex}>
+                {wordIndex > 0 && " "}
+                <span className="whitespace-nowrap" aria-hidden="true">
+                  {letters.map(({ letter, index }) => (
+                    <span
+                      key={index}
+                      className="pokemon-name-letter"
+                      style={{ "--letter-index": index } as React.CSSProperties}
+                    >
+                      {letter}
+                    </span>
+                  ))}
+                </span>
               </span>
             ))}
           </h1>
@@ -349,65 +317,73 @@ export default function Nav() {
           />
         </div>
 
-        <h2 className="text-2xl shiny drop-shadow-[0_0_10px_rgba(206,245,255,0.6)] flex items-center gap-3 text-center lg:text-start">
+        <h2 className="shiny text-center text-2xl drop-shadow-[0_0_10px_rgba(206,245,255,0.6)] lg:text-start">
           <span className="custom-cursor">Senior Full-Stack Developer</span>
         </h2>
 
-        <p className="text-md text-muted-foreground text-center lg:text-start">
+        <p className="text-center text-muted-foreground lg:text-start">
           Software Engineering student with{" "}
-          <span className={underlineOnRevealClass}>
-            4+ years of experience
-          </span>
+          <span className={highlightClass}>4+ years of experience</span>
           . Open-source{" "}
-          <span className={underlineOnRevealClass}>
-            contributor on Forem (dev.to)
-          </span>
+          <span className={highlightClass}>contributor on Forem (dev.to)</span>
           , a platform supporting a community of{" "}
-          <span className={underlineOnRevealClass}>4M+ developers</span> and
-          backed by organizations such as{" "}
-          <span className={underlineOnRevealClass}>Google and GitHub</span>.
+          <span className={highlightClass}>4M+ developers</span> and backed by
+          organizations such as{" "}
+          <span className={highlightClass}>Google and GitHub</span>.
         </p>
 
-        <ul className="flex flex-wrap gap-4 mt-4 justify-center lg:justify-start">
+        <ul className="mt-4 flex flex-wrap justify-center gap-4 lg:justify-start">
           <li>
-            <a href={EMAIL_HREF} target="_blank" rel="noopener noreferrer">
-              <Button
-                variant="outline"
-                size="icon"
-                className="relative group flex items-center justify-center overflow-hidden"
+            <Button
+              asChild
+              variant="outline"
+              size="icon"
+              className="group relative overflow-hidden"
+            >
+              <a
+                href={EMAIL_HREF}
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-label="Email Francis Tran"
               >
-                <div className="relative h-[1.2rem] w-[1.2rem] flex items-center justify-center">
-                  <Mail className="h-[1.2rem] w-[1.2rem] transition-all duration-300 opacity-100 group-hover:opacity-0 pointer-events-none" />
-                  <MailOpen className="h-[1.2rem] w-[1.2rem] absolute transition-all duration-300 opacity-0 group-hover:opacity-100 pointer-events-none" />
-                </div>
-              </Button>
-            </a>
+                <span className="relative flex h-[1.2rem] w-[1.2rem] items-center justify-center">
+                  <Mail className="pointer-events-none h-[1.2rem] w-[1.2rem] opacity-100 transition-opacity duration-300 group-hover:opacity-0 group-focus-visible:opacity-0" />
+                  <MailOpen className="pointer-events-none absolute h-[1.2rem] w-[1.2rem] opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-visible:opacity-100" />
+                </span>
+              </a>
+            </Button>
           </li>
 
           {SOCIAL_LINKS.map(({ href, label, icon: Icon }) => (
             <li key={href}>
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                <Button variant="outline" size="icon" aria-label={label}>
+              <Button asChild variant="outline" size="icon">
+                <a href={href} target="_blank" rel="noopener noreferrer" aria-label={label}>
                   <Icon className="h-[1.2rem] w-[1.2rem]" />
-                </Button>
-              </a>
+                </a>
+              </Button>
             </li>
           ))}
-
         </ul>
 
-        <nav className="lg:block hidden mt-4">
-          <ul className="flex flex-col w-max text-start gap-6 uppercase text-xs font-medium">
+        <nav className="mt-4 hidden lg:block">
+          <ul className="flex w-max flex-col gap-6 text-start text-xs font-medium uppercase">
             {NAV_ITEMS.map((item) => {
-              const { linkClass, indicatorClass, textClass } =
-                getNavItemClasses(item.href);
+              const isActive = activeSection === item.href.substring(1);
 
               return (
                 <li key={item.name} className="group">
-                  <a href={item.href} className={`py-3 ${linkClass}`}>
-                    <span className={indicatorClass}></span>
-                    <span className={textClass}>{item.name}</span>
+                  <a href={item.href} className="py-3">
+                    <span className={cn("nav-indicator", isActive && "active")} />
+                    <span
+                      className={cn(
+                        "text-xs font-bold uppercase tracking-widest transition-colors",
+                        isActive
+                          ? "text-foreground"
+                          : "text-slate-500 group-focus-within:text-foreground group-hover:text-foreground",
+                      )}
+                    >
+                      {item.name}
+                    </span>
                   </a>
                 </li>
               );

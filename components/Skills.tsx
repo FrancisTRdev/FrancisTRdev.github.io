@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
+import SectionHeading from './SectionHeading';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -19,6 +20,12 @@ const SCROLL_SHAKE_THROTTLE = 16; // ~60fps throttling (ms)
 const OPTIMAL_PIXEL_RATIO = 1; // Keep the many physics canvases inexpensive during page scrolling
 const MOBILE_BREAKPOINT = 768;
 const RESIZE_DEBOUNCE = 150;
+const SCROLL_RESUME_DELAY = 140;
+
+// Fixed-step timing, matching Matter.Runner's defaults.
+const ENGINE_DELTA = 1000 / 60;
+const MAX_FRAME_DELTA = 1000 / 30; // at most two engine steps per frame
+const FRAME_GAP_FALLBACK = 1000 / 15; // longer gaps (e.g. a background tab) count as one frame
 
 // ---------------------------------------------------------------------------
 // Types
@@ -55,6 +62,8 @@ type RevealedPokemon = {
   rarity: 'common' | 'uncommon' | 'rare' | 'legendary';
 };
 
+type FrameCallback = (frameDelta: number) => void;
+
 // ---------------------------------------------------------------------------
 // Utilities
 // ---------------------------------------------------------------------------
@@ -84,6 +93,52 @@ function resolveConfig(config: PhysicsConfig): ResolvedPhysicsConfig {
 }
 
 // ---------------------------------------------------------------------------
+// Shared frame loop
+// One requestAnimationFrame loop steps every running physics tile. Giving each
+// tile its own Matter.Runner + Matter.Render meant two loops per tile, and
+// calling `run` on a pair that was already running leaked loops that `stop`
+// could no longer cancel. Adding/removing from a Set is idempotent.
+// ---------------------------------------------------------------------------
+
+const frameCallbacks = new Set<FrameCallback>();
+let sharedFrameId: number | null = null;
+let lastFrameTime: number | null = null;
+
+function onSharedFrame(time: number) {
+  sharedFrameId = null;
+  const elapsed = lastFrameTime === null ? ENGINE_DELTA : time - lastFrameTime;
+  lastFrameTime = time;
+  // Snap to the nearest refresh rate (as Matter.Runner does) so a 60 Hz
+  // display gets exactly one engine step per frame.
+  const frameDelta =
+    elapsed > 0 && elapsed <= FRAME_GAP_FALLBACK
+      ? 1000 / Math.round(1000 / elapsed)
+      : ENGINE_DELTA;
+
+  frameCallbacks.forEach((callback) => callback(frameDelta));
+
+  if (frameCallbacks.size && sharedFrameId === null) {
+    sharedFrameId = requestAnimationFrame(onSharedFrame);
+  }
+}
+
+function addFrameCallback(callback: FrameCallback) {
+  frameCallbacks.add(callback);
+  if (sharedFrameId === null) {
+    lastFrameTime = null;
+    sharedFrameId = requestAnimationFrame(onSharedFrame);
+  }
+}
+
+function removeFrameCallback(callback: FrameCallback) {
+  frameCallbacks.delete(callback);
+  if (!frameCallbacks.size && sharedFrameId !== null) {
+    cancelAnimationFrame(sharedFrameId);
+    sharedFrameId = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Physics scene helpers
 // Each of these operates on plain Matter.js primitives so they can be
 // unit-reasoned about independently of the React lifecycle around them.
@@ -101,7 +156,7 @@ function createWalls(
   const wallOptions: Matter.IChamferableBodyDefinition = {
     isStatic: true,
     collisionFilter: { category: CAT_WALL, mask: CAT_BALL },
-    render: { fillStyle: 'transparent' },
+    render: { visible: false },
   };
 
   const walls = [
@@ -183,21 +238,11 @@ function clampBallInside(
   });
 }
 
-/** Lets wheel/touch events pass through the canvas so the page still scrolls. */
-function setupScrollPassThrough(canvas: HTMLCanvasElement) {
-  canvas.style.touchAction = 'pan-y';
-  const opts: AddEventListenerOptions = { passive: true, capture: true };
-  const stopPropagation = (e: Event) => e.stopImmediatePropagation();
-
-  const events = ['wheel', 'mousewheel', 'DOMMouseScroll', 'touchmove'] as const;
-  events.forEach((type) => canvas.addEventListener(type, stopPropagation, opts));
-
-  return () => {
-    events.forEach((type) => canvas.removeEventListener(type, stopPropagation, true));
-  };
-}
-
-/** Nudges balls with a small force whenever the page is scrolled/wheeled. */
+/**
+ * Nudges balls with a small force whenever the page is scrolled/wheeled.
+ * The simulation is paused while scrolling and resumes shortly after, so the
+ * accumulated nudge plays out once scrolling stops.
+ */
 function setupScrollShake(
   Body: MatterModule['Body'],
   balls: Matter.Body[],
@@ -221,7 +266,7 @@ function setupScrollShake(
     resumeTimeout = setTimeout(() => {
       isPaused = false;
       resumeRunner();
-    }, 140);
+    }, SCROLL_RESUME_DELAY);
 
     if (prefersReducedMotion) return;
 
@@ -267,43 +312,33 @@ function PhysicsCanvas({
   logoSrc,
   logoAlt,
   config,
-  className = 'aspect-square w-full',
-  logoClassName,
 }: {
   logoSrc: string;
   logoAlt: string;
   config: PhysicsConfig;
-  className?: string;
-  logoClassName?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let mounted = true;
-    let resizeObs: ResizeObserver | null = null;
-    let teardownScrollShake: (() => void) | null = null;
-    let teardownScrollPassThrough: (() => void) | null = null;
-    let teardownPausePhysics: (() => void) | null = null;
-    let teardownVisibility: (() => void) | null = null;
-    let teardownPhysics: (() => void) | null = null;
-    let teardownResize: (() => void) | null = null;
+    const el = containerRef.current;
+    if (!el) return;
 
-    (async () => {
-      const el = containerRef.current;
-      if (!el) return;
+    let cancelled = false;
+    const cleanups: Array<() => void> = [];
 
-      // SSR-safe: load Matter.js only on the client.
-      const Matter = await import('matter-js');
-      if (!mounted) return;
+    // SSR-safe: load Matter.js only on the client.
+    import('matter-js').then((Matter) => {
+      if (cancelled) return;
 
-      const { Engine, Render, Runner, Composite, Bodies, Body, Events } = Matter;
+      const { Engine, Render, Composite, Bodies, Body, Events, Sleeping } = Matter;
       const cfg = resolveConfig(config);
 
       const rect = el.getBoundingClientRect();
       let width = Math.max(MIN_DIMENSION, Math.floor(rect.width));
       let height = Math.max(MIN_DIMENSION, Math.floor(rect.height));
 
-      const engine = Engine.create();
+      // Sleeping lets balls that have come to rest cost nothing per frame.
+      const engine = Engine.create({ enableSleeping: true });
       engine.gravity.y = cfg.gravity;
 
       const render = Render.create({
@@ -314,72 +349,91 @@ function PhysicsCanvas({
           height,
           background: 'transparent',
           wireframes: false,
+          showSleeping: false, // otherwise resting balls are drawn at 50% opacity
           pixelRatio: cfg.pixelRatio,
         },
       });
 
-      const runner = Runner.create();
-
       let walls = createWalls(Bodies, Composite, engine.world, width, height);
       const balls = createBalls(cfg, Bodies, Composite, engine.world, width, height);
-
-      teardownScrollPassThrough = setupScrollPassThrough(render.canvas);
-      let physicsPaused = false;
-      let isVisible = true;
-      const startPhysics = () => {
-        if (!physicsPaused && isVisible) {
-          Runner.run(runner, engine);
-          Render.run(render);
-        }
-      };
-      const stopPhysics = () => {
-        Runner.stop(runner);
-        Render.stop(render);
-      };
-      teardownPhysics = stopPhysics;
-      const pausePhysics = () => {
-        physicsPaused = true;
-        stopPhysics();
-      };
-      window.addEventListener('pause-skill-physics', pausePhysics);
-      teardownPausePhysics = () =>
-        window.removeEventListener('pause-skill-physics', pausePhysics);
-
-      teardownScrollShake = setupScrollShake(
-        Body,
-        balls,
-        cfg,
-        stopPhysics,
-        startPhysics,
-      );
 
       // Clamp every tick so no ball can escape the bounding box.
       Events.on(engine, 'afterUpdate', () => {
         for (const ball of balls) clampBallInside(Body, ball, width, height);
       });
 
-      startPhysics();
+      let timeBuffer = 0;
+      let needsDraw = true;
+      const tick: FrameCallback = (frameDelta) => {
+        // Pending shake forces wake sleeping balls inside Engine.update.
+        const isSettled = balls.every(
+          (ball) => ball.isSleeping && ball.force.x === 0 && ball.force.y === 0,
+        );
+        if (!isSettled) {
+          timeBuffer = Math.min(timeBuffer + frameDelta, MAX_FRAME_DELTA);
+          while (timeBuffer >= ENGINE_DELTA) {
+            Engine.update(engine, ENGINE_DELTA);
+            timeBuffer -= ENGINE_DELTA;
+            needsDraw = true;
+          }
+        }
+        if (needsDraw) {
+          Render.world(render);
+          needsDraw = false;
+        }
+      };
+
+      // Run only while on screen, not mid-scroll, and not frozen by the
+      // Pokémon reveal.
+      let isVisible = false;
+      let isScrolling = false;
+      let isFrozen = false;
+      const syncLoop = () => {
+        if (isVisible && !isScrolling && !isFrozen) addFrameCallback(tick);
+        else removeFrameCallback(tick);
+      };
+
+      const freeze = () => {
+        isFrozen = true;
+        syncLoop();
+      };
+      window.addEventListener('pause-skill-physics', freeze);
+
+      const teardownScrollShake = setupScrollShake(
+        Body,
+        balls,
+        cfg,
+        () => {
+          isScrolling = true;
+          syncLoop();
+        },
+        () => {
+          isScrolling = false;
+          syncLoop();
+        },
+      );
 
       const visibilityObserver = new IntersectionObserver(
         ([entry]) => {
           isVisible = entry.isIntersecting;
-          if (isVisible) startPhysics();
-          else stopPhysics();
+          syncLoop();
         },
         { threshold: 0.01 },
       );
       visibilityObserver.observe(el);
-      teardownVisibility = () => visibilityObserver.disconnect();
 
       // Resize the scene (debounced) whenever the container changes size.
       let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
-      const handleResize = () => {
+      const resizeObserver = new ResizeObserver(() => {
         if (resizeTimeout) clearTimeout(resizeTimeout);
 
         resizeTimeout = setTimeout(() => {
           const nextRect = el.getBoundingClientRect();
-          width = Math.max(MIN_DIMENSION, Math.floor(nextRect.width));
-          height = Math.max(MIN_DIMENSION, Math.floor(nextRect.height));
+          const nextWidth = Math.max(MIN_DIMENSION, Math.floor(nextRect.width));
+          const nextHeight = Math.max(MIN_DIMENSION, Math.floor(nextRect.height));
+          if (nextWidth === width && nextHeight === height) return;
+          width = nextWidth;
+          height = nextHeight;
 
           render.canvas.width = width * cfg.pixelRatio;
           render.canvas.height = height * cfg.pixelRatio;
@@ -391,42 +445,48 @@ function PhysicsCanvas({
           Composite.remove(engine.world, walls);
           walls = createWalls(Bodies, Composite, engine.world, width, height);
 
-          balls.forEach((ball) => clampBallInside(Body, ball, width, height));
-        }, RESIZE_DEBOUNCE);
-      };
+          balls.forEach((ball) => {
+            clampBallInside(Body, ball, width, height);
+            Sleeping.set(ball, false); // let resting balls settle on the new floor
+          });
 
-      resizeObs = new ResizeObserver(handleResize);
-      resizeObs.observe(el);
-      teardownResize = () => {
+          // Resizing clears the canvas; repaint now in case the loop is paused.
+          Render.world(render);
+          needsDraw = false;
+        }, RESIZE_DEBOUNCE);
+      });
+      resizeObserver.observe(el);
+
+      cleanups.push(() => {
+        removeFrameCallback(tick);
+        window.removeEventListener('pause-skill-physics', freeze);
+        teardownScrollShake();
+        visibilityObserver.disconnect();
+        resizeObserver.disconnect();
         if (resizeTimeout) clearTimeout(resizeTimeout);
-      };
-    })();
+        Events.off(engine, 'afterUpdate');
+        Engine.clear(engine);
+        render.canvas.remove();
+      });
+    });
 
     return () => {
-      mounted = false;
-      resizeObs?.disconnect();
-      teardownScrollShake?.();
-      teardownScrollPassThrough?.();
-      teardownPausePhysics?.();
-      teardownVisibility?.();
-      teardownResize?.();
-      teardownPhysics?.();
-      containerRef.current?.querySelector('canvas')?.remove();
+      cancelled = true;
+      cleanups.forEach((cleanup) => cleanup());
     };
   }, [config]);
 
   return (
     <div
       ref={containerRef}
-      className={`relative w-full overflow-hidden rounded-xl border border-white/10 ${className} bg-white/10 dark:bg-white/5 backdrop-blur-md supports-[backdrop-filter]:bg-white/10 [box-shadow:inset_0_1px_0_rgba(255,255,255,0.15),0_8px_24px_rgba(0,0,0,0.08)]`}
+      className="relative aspect-square w-full overflow-hidden border-b border-white/10 bg-white/[0.03] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.08)]"
     >
       <Image
         src={logoSrc}
         alt={logoAlt}
         width={160}
         height={96}
-        className={`pointer-events-none absolute inset-0 z-10 m-auto object-contain opacity-90 will-change-transform backface-visibility-hidden ${logoClassName ?? ''}`}
-        style={{ width: '60%', height: 'auto' }}
+        className="skills-card-logo pointer-events-none absolute inset-0 z-10 m-auto object-contain opacity-90"
         loading="lazy"
       />
     </div>
@@ -438,18 +498,18 @@ function PhysicsCanvas({
 // ---------------------------------------------------------------------------
 
 const SKILLS: Skill[] = [
-  { name: 'Ruby on Rails', src: './RubyonRails.webp', palette: ['#CC0000', '#8B0000', '#FF4D4D', '#660000'] },
-  { name: 'HTML', src: './html.webp', palette: ['#E34F26', '#F06529', '#FF8A50', '#FFC2A1'] },
-  { name: 'CSS', src: './css.webp', palette: ['#1572B6', '#2965F1', '#5DADE2', '#A9CCE3'] },
-  { name: 'TypeScript', src: './Typescript.webp', palette: ['#3178C6', '#235A97', '#5AA9E6', '#A7D3F5'] },
-  { name: 'Next.js', src: './Nextjs.webp', palette: ['#000000', '#111827', '#6B7280', '#E5E7EB'] },
-  { name: 'Tailwind CSS', src: './Tailwind.webp', palette: ['#06B6D4', '#0891B2', '#67E8F9', '#CFFAFE'] },
-  { name: 'PostgreSQL', src: './postgresql.webp', palette: ['#336791', '#2D5A88', '#6699CC', '#B3D4FC'] },
-  { name: 'Redis', src: './Redis.png', palette: ['#DC382D', '#A41E11', '#FF6B6B', '#F5B7B1'] },
-  { name: 'Vite', src: './Vite.webp', palette: ['#646CFF', '#4F46E5', '#A5B4FC', '#E0E7FF'] },
-  { name: 'Docker', src: './Docker.webp', palette: ['#2496ED', '#0B5FFF', '#6FB6FF', '#CFE8FF'] },
-  { name: 'Salesforce', src: './Salesforce.png', palette: ['#00A1E0', '#1589EE', '#6EC1FF', '#CFE9FF'] },
-  { name: 'Git', src: './Git.webp', palette: ['#F05032', '#BD2C00', '#FF7F50', '#FFD6CC'] },
+  { name: 'Ruby on Rails', src: '/RubyonRails.webp', palette: ['#CC0000', '#8B0000', '#FF4D4D', '#660000'] },
+  { name: 'HTML', src: '/html.webp', palette: ['#E34F26', '#F06529', '#FF8A50', '#FFC2A1'] },
+  { name: 'CSS', src: '/css.webp', palette: ['#1572B6', '#2965F1', '#5DADE2', '#A9CCE3'] },
+  { name: 'TypeScript', src: '/Typescript.webp', palette: ['#3178C6', '#235A97', '#5AA9E6', '#A7D3F5'] },
+  { name: 'Next.js', src: '/Nextjs.webp', palette: ['#000000', '#111827', '#6B7280', '#E5E7EB'] },
+  { name: 'Tailwind CSS', src: '/Tailwind.webp', palette: ['#06B6D4', '#0891B2', '#67E8F9', '#CFFAFE'] },
+  { name: 'PostgreSQL', src: '/postgresql.webp', palette: ['#336791', '#2D5A88', '#6699CC', '#B3D4FC'] },
+  { name: 'Redis', src: '/Redis.png', palette: ['#DC382D', '#A41E11', '#FF6B6B', '#F5B7B1'] },
+  { name: 'Vite', src: '/Vite.webp', palette: ['#646CFF', '#4F46E5', '#A5B4FC', '#E0E7FF'] },
+  { name: 'Docker', src: '/Docker.webp', palette: ['#2496ED', '#0B5FFF', '#6FB6FF', '#CFE8FF'] },
+  { name: 'Salesforce', src: '/Salesforce.png', palette: ['#00A1E0', '#1589EE', '#6EC1FF', '#CFE9FF'] },
+  { name: 'Git', src: '/Git.webp', palette: ['#F05032', '#BD2C00', '#FF7F50', '#FFD6CC'] },
 ];
 
 const BASE_PHYSICS_CONFIG: Omit<PhysicsConfig, 'colors'> = {
@@ -475,8 +535,8 @@ const POKEMON_GLOW_COLORS: Record<RevealedPokemon['rarity'], string> = {
   rare: '#a855f7',
   legendary: '#f59e0b',
 };
-const EXPERIENCE_BALL_IMAGES = ['/Pokeball.png', '/GreatBall.png'];
-const MASTERBALL_IMAGE = '/Masterball.png';
+const EXPERIENCE_BALL_IMAGES = ['/Pokeball.webp', '/GreatBall.webp'];
+const MASTERBALL_IMAGE = '/Masterball.webp';
 
 // ---------------------------------------------------------------------------
 // Component: Skills
@@ -494,6 +554,20 @@ export default function Skills() {
     () => new Set(),
   );
   const revealTimersRef = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const requestedImageIdsRef = useRef(new Set<number>());
+
+  // Warm the cache while the name is charging so each Poké Ball is ready the
+  // moment its tile opens.
+  useEffect(() => {
+    const preloadBalls = () => {
+      [...EXPERIENCE_BALL_IMAGES, MASTERBALL_IMAGE].forEach((src) => {
+        const image = new window.Image();
+        image.src = src;
+      });
+    };
+    window.addEventListener('trigger-pokemon-fetch', preloadBalls, { once: true });
+    return () => window.removeEventListener('trigger-pokemon-fetch', preloadBalls);
+  }, []);
 
   useEffect(() => {
     let revealTimer: ReturnType<typeof setTimeout> | null = null;
@@ -520,6 +594,7 @@ export default function Skills() {
       setBreakingPokemonIds(new Set());
       revealTimersRef.current.forEach((timer) => clearTimeout(timer));
       revealTimersRef.current.clear();
+      requestedImageIdsRef.current.clear();
 
       const revealNext = (index: number) => {
         if (index >= pokemon.length) {
@@ -547,9 +622,11 @@ export default function Skills() {
     };
   }, []);
 
+  // Load each sprite once; the Poké Ball breaks open as soon as it is ready.
   useEffect(() => {
     visiblePokemon.forEach((pokemon) => {
-      if (loadedPokemonIds.has(pokemon.id)) return;
+      if (requestedImageIdsRef.current.has(pokemon.id)) return;
+      requestedImageIdsRef.current.add(pokemon.id);
 
       const image = new window.Image();
       image.onload = () => {
@@ -565,28 +642,22 @@ export default function Skills() {
         }, 800);
         revealTimersRef.current.set(pokemon.id, timer);
       };
+      // Allow a retry the next time the list changes.
+      image.onerror = () => requestedImageIdsRef.current.delete(pokemon.id);
       image.src = pokemon.image;
     });
-  }, [loadedPokemonIds, visiblePokemon]);
+  }, [visiblePokemon]);
 
   return (
     <section id="skills" className="scroll-mt-16" data-section="skills">
-      <div className="sticky top-0 z-20 -mx-6 mb-4 w-screen px-6 py-5 backdrop-blur md:-mx-12 md:px-12 lg:static lg:mb-0 lg:w-auto lg:px-0 lg:py-0 lg:backdrop-blur-none">
-        <h2 className="shiny text-xl font-bold uppercase tracking-widest lg:hidden text-start">
-          Skills
-        </h2>
-      </div>
-
-      <div className="flex flex-col gap-4 mb-8">
-        <h2 className="shiny hidden text-3xl font-bold lg:block lg:text-start">Skills</h2>
-      </div>
+      <SectionHeading>Skills</SectionHeading>
 
       <div className="skills-pokemon-stage">
         <ul role="list" className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:gap-6">
         {SKILLS.map((skill, index) => (
           <li
             key={skill.name}
-            className={`relative rounded-xl border border-white/10 transition-shadow hover:shadow-md ${
+            className={`relative overflow-hidden rounded-lg border border-white/10 bg-card/90 transition-colors duration-200 hover:border-white/20 ${
               revealingIndex === index || visiblePokemon[index]
                 ? "skills-card-revealing"
                 : ""
@@ -596,8 +667,6 @@ export default function Skills() {
               logoSrc={skill.src}
               logoAlt={`${skill.name} logo`}
               config={SKILL_CONFIGS[index]}
-              className="aspect-square w-full"
-              logoClassName="skills-card-logo"
             />
 
             {(visiblePokemon[index] ||
@@ -636,7 +705,7 @@ export default function Skills() {
                     aria-label="Poké Ball"
                   >
                     <img
-                      src={fallbackBallImages[index] ?? '/GreatBall.png'}
+                      src={fallbackBallImages[index] ?? '/GreatBall.webp'}
                       alt=""
                       className="skills-pokeball"
                       draggable={false}
@@ -652,8 +721,8 @@ export default function Skills() {
               </div>
             )}
 
-            <div className="px-3 py-3 min-h-[3rem] flex items-center justify-center">
-              <p className="text-center text-sm font-medium leading-tight break-words whitespace-normal">
+            <div className="flex min-h-[3rem] items-center justify-center px-3 py-3">
+              <p className="whitespace-normal break-words text-center text-sm font-medium leading-tight">
                 {skill.name}
               </p>
             </div>

@@ -102,9 +102,6 @@ export const metadata: Metadata = {
     description: defaultDescription,
     images: [`${siteUrl}/GreatBall.png`],
   },
-  other: {
-    "theme-color": "#005da8",
-  },
 };
 
 export default function RootLayout({
@@ -119,10 +116,11 @@ export default function RootLayout({
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(personSchema) }}
         />
+        {/* The site only defines dark-theme colors, so pin the theme. */}
         <ThemeProvider
           attribute="class"
           defaultTheme="dark"
-          enableSystem
+          forcedTheme="dark"
           disableTransitionOnChange
         >
           {children}
